@@ -5,8 +5,10 @@ import os
 from datetime import datetime
 import requests
 import re
-from bs4 import BeautifulSoup
 from dotenv import load_dotenv
+
+# Page config must be the first Streamlit command
+st.set_page_config(page_title='Swiss House Search Helper', layout='wide')
 
 # Load environment variables
 load_dotenv()
@@ -153,6 +155,7 @@ def save_data(df):
         conn.close()
 
 # Helper: Load maintained table
+@st.cache_data
 def load_maintained():
     conn = get_connection()
     if conn is None:
@@ -259,6 +262,7 @@ def update_maintained_row(row_id, updates):
         conn.close()
 
 # Helper: Geocode Gemeinde to coordinates (using OpenRouteService geocode API)
+@st.cache_data
 def geocode_location(place_name):
     if not ORS_API_KEY:
         return None
@@ -281,6 +285,7 @@ def geocode_location(place_name):
     return None
 
 # Helper: Get driving time from Gemeinde to Zurich HB (using OpenRouteService directions API)
+@st.cache_data
 def get_driving_time(from_coords, to_coords=ZURICH_HB_COORDS):
     if not ORS_API_KEY or not from_coords:
         return None
@@ -303,6 +308,7 @@ def get_driving_time(from_coords, to_coords=ZURICH_HB_COORDS):
         return None
     return None
 
+@st.cache_data
 def fetch_property_details(link):
     """Fetch Buy Price, Rooms, Living Space, Land Area, Year Built from the given link (if possible)."""
     details = {
@@ -339,6 +345,15 @@ def fetch_property_details(link):
         pass
     return details
 
+# Helper: Load reference data from static Excel file
+@st.cache_data
+def load_reference_data(file_path):
+    try:
+        return pd.read_excel(file_path)
+    except Exception as e:
+        st.error(f'Could not load static Excel file: {e}')
+        return pd.DataFrame()
+
 # Initialize database on startup
 if 'db_initialized' not in st.session_state:
     init_database()
@@ -346,18 +361,9 @@ if 'db_initialized' not in st.session_state:
 
 # Streamlit UI
 st.title('Swiss House Search Helper')
-st.set_page_config(page_title='Swiss House Search Helper', layout='wide')
 
-# Load reference data from static Excel file
-if 'reference_data' not in st.session_state:
-    try:
-        ref_df = pd.read_excel(STATIC_EXCEL_FILE)
-        st.session_state['reference_data'] = ref_df
-    except Exception as e:
-        st.session_state['reference_data'] = pd.DataFrame()
-        st.error(f'Could not load static Excel file: {e}')
-else:
-    ref_df = st.session_state['reference_data']
+# Load reference data
+ref_df = load_reference_data(STATIC_EXCEL_FILE)
 
 if ref_df.empty:
     st.warning('No reference data loaded. Please check the static Excel file.')
@@ -483,6 +489,8 @@ else:
                     ))
                     conn.commit()
                     cursor.close()
+                    # Clear cache for the maintained table to ensure new data is loaded
+                    load_maintained.clear()
                     st.success('Row added to interested items!')
                     st.rerun()
                 except Exception as e:
@@ -598,6 +606,8 @@ else:
                 for field in ['Buy Price', 'Rooms', 'Living Space', 'Land Area', 'Year Built']:
                     updates[field] = edit_extras[field]
                 if update_maintained_row(selected_edit_id, updates):
+                    # Clear cache for the maintained table to ensure updated data is loaded
+                    load_maintained.clear()
                     st.success('Row updated!')
                     st.rerun()
                 else:
