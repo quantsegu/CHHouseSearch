@@ -5,11 +5,12 @@ import os
 from datetime import datetime
 import requests
 import re
-from bs4 import BeautifulSoup
 from dotenv import load_dotenv
 
 # Load environment variables
 load_dotenv()
+
+st.set_page_config(page_title='Swiss House Search Helper', layout='wide')
 
 # Constants
 TABLE_NAME = 'data'
@@ -105,6 +106,8 @@ def init_database():
         conn.close()
 
 # Helper: Load data from PostgreSQL
+# Bolt: Cache database results to avoid expensive round-trips on every Streamlit rerun
+@st.cache_data
 def load_data():
     conn = get_connection()
     if conn is None:
@@ -147,12 +150,15 @@ def save_data(df):
         
         conn.commit()
         cursor.close()
+        load_data.clear()
     except Exception as e:
         st.error(f"Error saving data: {e}")
     finally:
         conn.close()
 
 # Helper: Load maintained table
+# Bolt: Cache database results to avoid expensive round-trips on every Streamlit rerun
+@st.cache_data
 def load_maintained():
     conn = get_connection()
     if conn is None:
@@ -217,6 +223,7 @@ def save_maintained(df):
         
         conn.commit()
         cursor.close()
+        load_maintained.clear()
     except Exception as e:
         st.error(f"Error saving maintained data: {e}")
     finally:
@@ -251,6 +258,7 @@ def update_maintained_row(row_id, updates):
         
         conn.commit()
         cursor.close()
+        load_maintained.clear()
         return True
     except Exception as e:
         st.error(f"Error updating row: {e}")
@@ -259,6 +267,8 @@ def update_maintained_row(row_id, updates):
         conn.close()
 
 # Helper: Geocode Gemeinde to coordinates (using OpenRouteService geocode API)
+# Bolt: Cache API results with 24h TTL to respect rate limits and reduce latency
+@st.cache_data(ttl=86400)
 def geocode_location(place_name):
     if not ORS_API_KEY:
         return None
@@ -281,6 +291,8 @@ def geocode_location(place_name):
     return None
 
 # Helper: Get driving time from Gemeinde to Zurich HB (using OpenRouteService directions API)
+# Bolt: Cache API results with 24h TTL to respect rate limits and reduce latency
+@st.cache_data(ttl=86400)
 def get_driving_time(from_coords, to_coords=ZURICH_HB_COORDS):
     if not ORS_API_KEY or not from_coords:
         return None
@@ -303,6 +315,8 @@ def get_driving_time(from_coords, to_coords=ZURICH_HB_COORDS):
         return None
     return None
 
+# Bolt: Cache scraping results with 24h TTL to reduce latency during property addition
+@st.cache_data(ttl=86400)
 def fetch_property_details(link):
     """Fetch Buy Price, Rooms, Living Space, Land Area, Year Built from the given link (if possible)."""
     details = {
@@ -346,7 +360,6 @@ if 'db_initialized' not in st.session_state:
 
 # Streamlit UI
 st.title('Swiss House Search Helper')
-st.set_page_config(page_title='Swiss House Search Helper', layout='wide')
 
 # Load reference data from static Excel file
 if 'reference_data' not in st.session_state:
@@ -483,6 +496,7 @@ else:
                     ))
                     conn.commit()
                     cursor.close()
+                    load_maintained.clear()
                     st.success('Row added to interested items!')
                     st.rerun()
                 except Exception as e:
