@@ -1,0 +1,3 @@
+## 2025-05-22 - [Caching and Vectorization in Streamlit]
+**Learning:** In Streamlit applications connecting to remote databases (like Supabase), caching the data fetch results using `@st.cache_data` significantly improves UI responsiveness during script reruns. However, it requires surgical cache invalidation (`function.clear()`) after every write operation to maintain data consistency. Additionally, pandas row-wise `.apply(axis=1)` can be a bottleneck even for moderately sized dataframes; vectorizing these calculations with `pd.to_numeric` and arithmetic operations provides a measurable speedup.
+**Action:** Always prefer `@st.cache_data` for database reads and external API calls. Use vectorized pandas operations instead of `.apply(axis=1)` for derived columns.
