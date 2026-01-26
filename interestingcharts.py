@@ -5,7 +5,6 @@ import os
 from datetime import datetime
 import requests
 import re
-from bs4 import BeautifulSoup
 from dotenv import load_dotenv
 
 # Load environment variables
@@ -498,39 +497,44 @@ else:
         interest_rate_decimal = interest_rate / 100.0
         maintained_df = load_maintained()
 
-        # Calculate LoanAmountEstimate using EMI formula for 30-year mortgage
-        def calc_loan_amount(row):
-            try:
-                emi = float(row.get('MoreTaxPerMonth', '0').replace("'", '').replace(',', '').replace(' ', ''))
-                n = 30 * 12  # 30 years
-                r = interest_rate_decimal / 12  # monthly rate
-                if r > 0 and emi > 0:
-                    numerator = emi * ((1 + r) ** n - 1)
-                    denominator = r * (1 + r) ** n
-                    return round(numerator / denominator)
+        # Vectorized calculations for LoanAmountEstimate and PricePerSqm
+        if not maintained_df.empty:
+            if 'MoreTaxPerMonth' in maintained_df.columns:
+                # Clean and convert to numeric
+                emi_series = pd.to_numeric(
+                    maintained_df['MoreTaxPerMonth'].astype(str).str.replace("'", "").str.replace(",", "").str.replace(" ", ""),
+                    errors='coerce'
+                )
+                n = 30 * 12
+                r = interest_rate_decimal / 12
+                if r > 0:
+                    factor = ((1 + r) ** n - 1) / (r * (1 + r) ** n)
+                    maintained_df['LoanAmountEstimate'] = (emi_series * factor).round()
+                    # Apply constraints: emi must be > 0
+                    maintained_df.loc[emi_series <= 0, 'LoanAmountEstimate'] = None
                 else:
-                    return None
-            except Exception:
-                return None
-        if not maintained_df.empty and 'MoreTaxPerMonth' in maintained_df.columns:
-            maintained_df['LoanAmountEstimate'] = maintained_df.apply(calc_loan_amount, axis=1)
+                    maintained_df['LoanAmountEstimate'] = None
+            else:
+                maintained_df['LoanAmountEstimate'] = None
+
+            if 'Buy Price' in maintained_df.columns and 'Living Space' in maintained_df.columns:
+                # Clean and convert to numeric
+                price_series = pd.to_numeric(
+                    maintained_df['Buy Price'].astype(str).str.replace("'", "").str.replace(",", "").str.strip(),
+                    errors='coerce'
+                )
+                space_series = pd.to_numeric(
+                    maintained_df['Living Space'].astype(str).str.replace("'", "").str.replace(",", "").str.strip(),
+                    errors='coerce'
+                )
+                # Vectorized division
+                maintained_df['PricePerSqm'] = (price_series / space_series).round()
+                # Apply constraints: space must be > 0
+                maintained_df.loc[space_series <= 0, 'PricePerSqm'] = None
+            else:
+                maintained_df['PricePerSqm'] = None
         else:
             maintained_df['LoanAmountEstimate'] = None
-
-        # Calculate Price per Square Meter
-        def calc_price_per_sqm(row):
-            try:
-                price = float(str(row.get('Buy Price', '0')).replace("'", "").replace(",", "").strip())
-                space = float(str(row.get('Living Space', '0')).replace("'", "").replace(",", "").strip())
-                if space > 0:
-                    return round(price / space)
-                else:
-                    return None
-            except (ValueError, TypeError):
-                return None
-        if not maintained_df.empty and 'Buy Price' in maintained_df.columns and 'Living Space' in maintained_df.columns:
-            maintained_df['PricePerSqm'] = maintained_df.apply(calc_price_per_sqm, axis=1)
-        else:
             maintained_df['PricePerSqm'] = None
 
         # Option to show deleted
