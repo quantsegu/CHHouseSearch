@@ -5,11 +5,13 @@ import os
 from datetime import datetime
 import requests
 import re
-from bs4 import BeautifulSoup
 from dotenv import load_dotenv
 
 # Load environment variables
 load_dotenv()
+
+# Streamlit page configuration must be the first Streamlit command
+st.set_page_config(page_title='Swiss House Search Helper', layout='wide')
 
 # Constants
 TABLE_NAME = 'data'
@@ -259,6 +261,7 @@ def update_maintained_row(row_id, updates):
         conn.close()
 
 # Helper: Geocode Gemeinde to coordinates (using OpenRouteService geocode API)
+@st.cache_data(ttl=86400)
 def geocode_location(place_name):
     if not ORS_API_KEY:
         return None
@@ -281,6 +284,7 @@ def geocode_location(place_name):
     return None
 
 # Helper: Get driving time from Gemeinde to Zurich HB (using OpenRouteService directions API)
+@st.cache_data(ttl=86400)
 def get_driving_time(from_coords, to_coords=ZURICH_HB_COORDS):
     if not ORS_API_KEY or not from_coords:
         return None
@@ -346,7 +350,6 @@ if 'db_initialized' not in st.session_state:
 
 # Streamlit UI
 st.title('Swiss House Search Helper')
-st.set_page_config(page_title='Swiss House Search Helper', layout='wide')
 
 # Load reference data from static Excel file
 if 'reference_data' not in st.session_state:
@@ -498,40 +501,29 @@ else:
         interest_rate_decimal = interest_rate / 100.0
         maintained_df = load_maintained()
 
-        # Calculate LoanAmountEstimate using EMI formula for 30-year mortgage
-        def calc_loan_amount(row):
-            try:
-                emi = float(row.get('MoreTaxPerMonth', '0').replace("'", '').replace(',', '').replace(' ', ''))
-                n = 30 * 12  # 30 years
-                r = interest_rate_decimal / 12  # monthly rate
-                if r > 0 and emi > 0:
-                    numerator = emi * ((1 + r) ** n - 1)
-                    denominator = r * (1 + r) ** n
-                    return round(numerator / denominator)
+        # Calculate LoanAmountEstimate and PricePerSqm using vectorized operations
+        if not maintained_df.empty:
+            # Vectorized LoanAmountEstimate using EMI formula for 30-year mortgage
+            if 'MoreTaxPerMonth' in maintained_df.columns:
+                more_tax = pd.to_numeric(maintained_df['MoreTaxPerMonth'].astype(str).str.replace("'", "").str.replace(",", "").str.replace(" ", ""), errors='coerce')
+                n = 30 * 12
+                r = interest_rate_decimal / 12
+                if r > 0:
+                    # Apply EMI formula vectorized across the series
+                    maintained_df['LoanAmountEstimate'] = (more_tax * ((1 + r) ** n - 1) / (r * (1 + r) ** n)).round()
                 else:
-                    return None
-            except Exception:
-                return None
-        if not maintained_df.empty and 'MoreTaxPerMonth' in maintained_df.columns:
-            maintained_df['LoanAmountEstimate'] = maintained_df.apply(calc_loan_amount, axis=1)
-        else:
-            maintained_df['LoanAmountEstimate'] = None
+                    maintained_df['LoanAmountEstimate'] = None
+            else:
+                maintained_df['LoanAmountEstimate'] = None
 
-        # Calculate Price per Square Meter
-        def calc_price_per_sqm(row):
-            try:
-                price = float(str(row.get('Buy Price', '0')).replace("'", "").replace(",", "").strip())
-                space = float(str(row.get('Living Space', '0')).replace("'", "").replace(",", "").strip())
-                if space > 0:
-                    return round(price / space)
-                else:
-                    return None
-            except (ValueError, TypeError):
-                return None
-        if not maintained_df.empty and 'Buy Price' in maintained_df.columns and 'Living Space' in maintained_df.columns:
-            maintained_df['PricePerSqm'] = maintained_df.apply(calc_price_per_sqm, axis=1)
-        else:
-            maintained_df['PricePerSqm'] = None
+            # Vectorized PricePerSqm calculation
+            if 'Buy Price' in maintained_df.columns and 'Living Space' in maintained_df.columns:
+                buy_price = pd.to_numeric(maintained_df['Buy Price'].astype(str).str.replace("'", "").str.replace(",", "").str.strip(), errors='coerce')
+                living_space = pd.to_numeric(maintained_df['Living Space'].astype(str).str.replace("'", "").str.replace(",", "").str.strip(), errors='coerce')
+                # Use series division and handle division by zero/NaN with .where()
+                maintained_df['PricePerSqm'] = (buy_price / living_space).where(living_space > 0).round()
+            else:
+                maintained_df['PricePerSqm'] = None
 
         # Option to show deleted
         show_deleted = st.checkbox('Show deleted items', value=False)
