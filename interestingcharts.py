@@ -5,11 +5,13 @@ import os
 from datetime import datetime
 import requests
 import re
-from bs4 import BeautifulSoup
 from dotenv import load_dotenv
 
 # Load environment variables
 load_dotenv()
+
+# Streamlit UI Configuration
+st.set_page_config(page_title='Swiss House Search Helper', layout='wide')
 
 # Constants
 TABLE_NAME = 'data'
@@ -153,6 +155,7 @@ def save_data(df):
         conn.close()
 
 # Helper: Load maintained table
+@st.cache_data
 def load_maintained():
     conn = get_connection()
     if conn is None:
@@ -162,9 +165,9 @@ def load_maintained():
         df = pd.read_sql_query(f"SELECT * FROM {MAINTAINED_TABLE}", conn)
         # Ensure all property columns are treated as strings to avoid dtype issues
         property_columns = ["Buy Price", "MoreTaxPerMonth", "Rooms", "Living Space", "Land Area", "Year Built"]
-        for col in property_columns:
-            if col in df.columns:
-                df[col] = df[col].astype(str)
+        existing_cols = [col for col in property_columns if col in df.columns]
+        if existing_cols:
+            df[existing_cols] = df[existing_cols].astype(str)
     except Exception as e:
         st.error(f"Error loading maintained data: {e}")
         df = pd.DataFrame()
@@ -251,6 +254,7 @@ def update_maintained_row(row_id, updates):
         
         conn.commit()
         cursor.close()
+        load_maintained.clear()
         return True
     except Exception as e:
         st.error(f"Error updating row: {e}")
@@ -346,7 +350,6 @@ if 'db_initialized' not in st.session_state:
 
 # Streamlit UI
 st.title('Swiss House Search Helper')
-st.set_page_config(page_title='Swiss House Search Helper', layout='wide')
 
 # Load reference data from static Excel file
 if 'reference_data' not in st.session_state:
@@ -483,6 +486,7 @@ else:
                     ))
                     conn.commit()
                     cursor.close()
+                    load_maintained.clear()
                     st.success('Row added to interested items!')
                     st.rerun()
                 except Exception as e:
@@ -498,38 +502,25 @@ else:
         interest_rate_decimal = interest_rate / 100.0
         maintained_df = load_maintained()
 
-        # Calculate LoanAmountEstimate using EMI formula for 30-year mortgage
-        def calc_loan_amount(row):
-            try:
-                emi = float(row.get('MoreTaxPerMonth', '0').replace("'", '').replace(',', '').replace(' ', ''))
-                n = 30 * 12  # 30 years
-                r = interest_rate_decimal / 12  # monthly rate
-                if r > 0 and emi > 0:
-                    numerator = emi * ((1 + r) ** n - 1)
-                    denominator = r * (1 + r) ** n
-                    return round(numerator / denominator)
-                else:
-                    return None
-            except Exception:
-                return None
+        # Calculate LoanAmountEstimate using EMI formula for 30-year mortgage (Vectorized)
         if not maintained_df.empty and 'MoreTaxPerMonth' in maintained_df.columns:
-            maintained_df['LoanAmountEstimate'] = maintained_df.apply(calc_loan_amount, axis=1)
+            emi = pd.to_numeric(maintained_df['MoreTaxPerMonth'].astype(str).str.replace("'", "").str.replace(",", "").str.replace(" ", ""), errors='coerce')
+            n = 30 * 12
+            r = interest_rate_decimal / 12
+            if r > 0:
+                factor = (1 + r) ** n
+                loan_amount = emi * (factor - 1) / (r * factor)
+                maintained_df['LoanAmountEstimate'] = loan_amount.round().where((emi > 0), None)
+            else:
+                maintained_df['LoanAmountEstimate'] = None
         else:
             maintained_df['LoanAmountEstimate'] = None
 
-        # Calculate Price per Square Meter
-        def calc_price_per_sqm(row):
-            try:
-                price = float(str(row.get('Buy Price', '0')).replace("'", "").replace(",", "").strip())
-                space = float(str(row.get('Living Space', '0')).replace("'", "").replace(",", "").strip())
-                if space > 0:
-                    return round(price / space)
-                else:
-                    return None
-            except (ValueError, TypeError):
-                return None
+        # Calculate Price per Square Meter (Vectorized)
         if not maintained_df.empty and 'Buy Price' in maintained_df.columns and 'Living Space' in maintained_df.columns:
-            maintained_df['PricePerSqm'] = maintained_df.apply(calc_price_per_sqm, axis=1)
+            price = pd.to_numeric(maintained_df['Buy Price'].astype(str).str.replace("'", "").str.replace(",", "").str.strip(), errors='coerce')
+            space = pd.to_numeric(maintained_df['Living Space'].astype(str).str.replace("'", "").str.replace(",", "").str.strip(), errors='coerce')
+            maintained_df['PricePerSqm'] = (price / space).round().where((space > 0), None)
         else:
             maintained_df['PricePerSqm'] = None
 
