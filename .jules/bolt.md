@@ -1,0 +1,3 @@
+## 2026-02-03 - Vectorization and Caching in Streamlit
+**Learning:** Replacing row-wise `.apply(axis=1)` with vectorized Pandas operations in a Streamlit app yielded a ~3.5x speedup for data processing. Caching external API calls (ORS) with TTL is essential to prevent slow UI reruns and avoid quota exhaustion. Surgical cache invalidation (e.g., `load_maintained.clear()`) is necessary when data is updated via direct SQL to keep the UI in sync.
+**Action:** Always look for `.apply(axis=1)` as a primary optimization target. Ensure all data loading functions have `@st.cache_data` and corresponding invalidation logic in update callbacks.
