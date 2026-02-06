@@ -5,7 +5,6 @@ import os
 from datetime import datetime
 import requests
 import re
-from bs4 import BeautifulSoup
 from dotenv import load_dotenv
 
 # Load environment variables
@@ -105,6 +104,7 @@ def init_database():
         conn.close()
 
 # Helper: Load data from PostgreSQL
+@st.cache_data
 def load_data():
     conn = get_connection()
     if conn is None:
@@ -147,12 +147,14 @@ def save_data(df):
         
         conn.commit()
         cursor.close()
+        load_data.clear()
     except Exception as e:
         st.error(f"Error saving data: {e}")
     finally:
         conn.close()
 
 # Helper: Load maintained table
+@st.cache_data
 def load_maintained():
     conn = get_connection()
     if conn is None:
@@ -217,6 +219,7 @@ def save_maintained(df):
         
         conn.commit()
         cursor.close()
+        load_maintained.clear()
     except Exception as e:
         st.error(f"Error saving maintained data: {e}")
     finally:
@@ -251,6 +254,7 @@ def update_maintained_row(row_id, updates):
         
         conn.commit()
         cursor.close()
+        load_maintained.clear()
         return True
     except Exception as e:
         st.error(f"Error updating row: {e}")
@@ -259,6 +263,7 @@ def update_maintained_row(row_id, updates):
         conn.close()
 
 # Helper: Geocode Gemeinde to coordinates (using OpenRouteService geocode API)
+@st.cache_data(ttl=86400)
 def geocode_location(place_name):
     if not ORS_API_KEY:
         return None
@@ -281,6 +286,7 @@ def geocode_location(place_name):
     return None
 
 # Helper: Get driving time from Gemeinde to Zurich HB (using OpenRouteService directions API)
+@st.cache_data(ttl=86400)
 def get_driving_time(from_coords, to_coords=ZURICH_HB_COORDS):
     if not ORS_API_KEY or not from_coords:
         return None
@@ -303,6 +309,7 @@ def get_driving_time(from_coords, to_coords=ZURICH_HB_COORDS):
         return None
     return None
 
+@st.cache_data(ttl=86400)
 def fetch_property_details(link):
     """Fetch Buy Price, Rooms, Living Space, Land Area, Year Built from the given link (if possible)."""
     details = {
@@ -339,14 +346,15 @@ def fetch_property_details(link):
         pass
     return details
 
+# Streamlit UI
+st.set_page_config(page_title='Swiss House Search Helper', layout='wide')
+
 # Initialize database on startup
 if 'db_initialized' not in st.session_state:
     init_database()
     st.session_state['db_initialized'] = True
 
-# Streamlit UI
 st.title('Swiss House Search Helper')
-st.set_page_config(page_title='Swiss House Search Helper', layout='wide')
 
 # Load reference data from static Excel file
 if 'reference_data' not in st.session_state:
@@ -483,6 +491,7 @@ else:
                     ))
                     conn.commit()
                     cursor.close()
+                    load_maintained.clear()
                     st.success('Row added to interested items!')
                     st.rerun()
                 except Exception as e:
@@ -499,37 +508,27 @@ else:
         maintained_df = load_maintained()
 
         # Calculate LoanAmountEstimate using EMI formula for 30-year mortgage
-        def calc_loan_amount(row):
-            try:
-                emi = float(row.get('MoreTaxPerMonth', '0').replace("'", '').replace(',', '').replace(' ', ''))
-                n = 30 * 12  # 30 years
-                r = interest_rate_decimal / 12  # monthly rate
-                if r > 0 and emi > 0:
-                    numerator = emi * ((1 + r) ** n - 1)
-                    denominator = r * (1 + r) ** n
-                    return round(numerator / denominator)
-                else:
-                    return None
-            except Exception:
-                return None
         if not maintained_df.empty and 'MoreTaxPerMonth' in maintained_df.columns:
-            maintained_df['LoanAmountEstimate'] = maintained_df.apply(calc_loan_amount, axis=1)
+            # Vectorized cleaning and conversion
+            more_tax = pd.to_numeric(maintained_df['MoreTaxPerMonth'].astype(str).str.replace("'", "").str.replace(",", "").str.replace(" ", ""), errors='coerce')
+            n_periods = 30 * 12
+            r = interest_rate_decimal / 12
+            if r > 0:
+                numerator = more_tax * ((1 + r) ** n_periods - 1)
+                denominator = r * (1 + r) ** n_periods
+                maintained_df['LoanAmountEstimate'] = (numerator / denominator).round()
+            else:
+                maintained_df['LoanAmountEstimate'] = None
         else:
             maintained_df['LoanAmountEstimate'] = None
 
         # Calculate Price per Square Meter
-        def calc_price_per_sqm(row):
-            try:
-                price = float(str(row.get('Buy Price', '0')).replace("'", "").replace(",", "").strip())
-                space = float(str(row.get('Living Space', '0')).replace("'", "").replace(",", "").strip())
-                if space > 0:
-                    return round(price / space)
-                else:
-                    return None
-            except (ValueError, TypeError):
-                return None
         if not maintained_df.empty and 'Buy Price' in maintained_df.columns and 'Living Space' in maintained_df.columns:
-            maintained_df['PricePerSqm'] = maintained_df.apply(calc_price_per_sqm, axis=1)
+            # Vectorized cleaning and conversion
+            buy_price = pd.to_numeric(maintained_df['Buy Price'].astype(str).str.replace("'", "").str.replace(",", "").str.strip(), errors='coerce')
+            living_space = pd.to_numeric(maintained_df['Living Space'].astype(str).str.replace("'", "").str.replace(",", "").str.strip(), errors='coerce')
+            # Vectorized division
+            maintained_df['PricePerSqm'] = (buy_price / living_space).replace([float('inf'), float('-inf')], pd.NA).round()
         else:
             maintained_df['PricePerSqm'] = None
 
